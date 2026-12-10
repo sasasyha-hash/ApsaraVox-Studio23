@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Check,
   Copy,
-  FileAudio,
   Loader2,
   Mic,
   RefreshCw,
@@ -16,6 +15,7 @@ import {
   type DiscoveryState,
   type SttEngine,
 } from "../utils/ttsClient";
+import { KhmerAudioPlayer } from "./KhmerAudioPlayer";
 
 interface SpeechToTextViewProps {
   voices: ApsaraVoice[];
@@ -280,18 +280,13 @@ const wav = await client.tts({ text: "សួស្តីកម្ពុជា!",
           </div>
 
           {audioUrl && (
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
-              <div className="flex items-center justify-between text-xs text-slate-600">
-                <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 truncate">
-                  <FileAudio className="w-3.5 h-3.5 text-blue-700 shrink-0" />
-                  {audioName}
-                </span>
-                <span className="font-mono tabular-nums text-slate-500">
-                  {audioBlob ? `${(audioBlob.size / 1024).toFixed(1)} KB` : ""}
-                </span>
-              </div>
-              <audio src={audioUrl} controls className="w-full h-9" />
-            </div>
+            <KhmerAudioPlayer
+              src={audioUrl}
+              title={audioName}
+              subtitle={audioBlob ? `${(audioBlob.size / 1024).toFixed(1)} KB` : undefined}
+              downloadName={audioName.replace(/\s*\(.*\)$/, "") || "audio_clip.wav"}
+              onError={(msg) => setError(msg)}
+            />
           )}
 
           {/* Engine, Language, Format Controls */}

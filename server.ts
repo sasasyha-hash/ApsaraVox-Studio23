@@ -1,9 +1,15 @@
 import express from "express";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import { GoogleGenAI } from "@google/genai";
+
+const execFileAsync = promisify(execFile);
 
 dotenv.config();
 
@@ -259,6 +265,32 @@ async function transcribeWithGemini(params: {
     : new Error("Audio transcription failed.");
 }
 
+async function convertAudioBuffer(
+  inputBuffer: Buffer,
+  targetFormat: "mp3" | "wav",
+  inputExt = ".bin"
+): Promise<Buffer> {
+  const uid = crypto.randomUUID();
+  const safeExt = inputExt.startsWith(".") ? inputExt : `.${inputExt}`;
+  const inPath = path.join(os.tmpdir(), `apsara_in_${uid}${safeExt}`);
+  const outPath = path.join(os.tmpdir(), `apsara_out_${uid}.${targetFormat}`);
+  await fs.promises.writeFile(inPath, inputBuffer);
+
+  try {
+    const args =
+      targetFormat === "mp3"
+        ? ["-y", "-i", inPath, "-vn", "-c:a", "libmp3lame", "-b:a", "192k", "-ar", "48000", outPath]
+        : ["-y", "-i", inPath, "-vn", "-c:a", "pcm_s16le", "-ar", "48000", outPath];
+    await execFileAsync("ffmpeg", args, { timeout: 30000 });
+    return await fs.promises.readFile(outPath);
+  } finally {
+    await Promise.all([
+      fs.promises.unlink(inPath).catch(() => {}),
+      fs.promises.unlink(outPath).catch(() => {}),
+    ]);
+  }
+}
+
 function formatUpstreamError(err: unknown, fallback: string): { status: number; message: string } {
   let message = fallback;
   let status = 502;
@@ -322,6 +354,7 @@ async function createApp() {
         health: `${origin}/api/health`,
         voices: `${origin}/api/catalog`,
         ttsPreview: `${origin}/api/tts/listen`,
+        audioConvert: `${origin}/api/audio/convert`,
         sttTranscribe: `${origin}/api/stt/transcribe`,
         openaiSpeech: `${origin}/v1/audio/speech`,
         openaiTranscriptions: `${origin}/v1/audio/transcriptions`,
@@ -405,7 +438,7 @@ async function createApp() {
       return;
     }
 
-    const { text, gender, preset, style } = req.body ?? {};
+    const { text, gender, preset, style, format } = req.body ?? {};
     if (typeof text !== "string" || !text.trim()) {
       res.status(400).json({ error: "Text is required for audio synthesis." });
       return;
@@ -418,6 +451,13 @@ async function createApp() {
         preset: typeof preset === "string" ? preset : undefined,
         style: typeof style === "string" ? style : undefined,
       });
+      if (format === "mp3") {
+        const mp3Buffer = await convertAudioBuffer(wavBuffer, "mp3", ".wav");
+        res.setHeader("Content-Type", "audio/mpeg");
+        res.setHeader("Cache-Control", "no-store");
+        res.send(mp3Buffer);
+        return;
+      }
       res.setHeader("Content-Type", "audio/wav");
       res.setHeader("Cache-Control", "no-store");
       res.send(wavBuffer);
@@ -430,18 +470,61 @@ async function createApp() {
     }
   });
 
+  app.post("/api/audio/convert", async (req, res) => {
+    const { audioBase64, targetFormat, sourceExt } = req.body ?? {};
+    if (typeof audioBase64 !== "string" || !audioBase64.trim()) {
+      res.status(400).json({ error: "audioBase64 payload is required." });
+      return;
+    }
+    if (targetFormat !== "mp3" && targetFormat !== "wav") {
+      res.status(400).json({ error: "targetFormat must be 'mp3' or 'wav'." });
+      return;
+    }
+    try {
+      const inBuf = Buffer.from(audioBase64.trim(), "base64");
+      if (inBuf.length === 0) {
+        res.status(400).json({ error: "Decoded audio buffer is empty." });
+        return;
+      }
+      const cleanExt =
+        typeof sourceExt === "string" && /^[a-z0-9.]{2,6}$/i.test(sourceExt)
+          ? sourceExt
+          : ".bin";
+      const outBuf = await convertAudioBuffer(inBuf, targetFormat, cleanExt);
+      res.setHeader(
+        "Content-Type",
+        targetFormat === "mp3" ? "audio/mpeg" : "audio/wav"
+      );
+      res.setHeader("Cache-Control", "no-store");
+      res.send(outBuf);
+    } catch (error) {
+      res.status(500).json({
+        error:
+          error instanceof Error
+            ? error.message
+            : "FFmpeg audio conversion failed.",
+      });
+    }
+  });
+
   app.post("/v1/audio/speech", async (req, res) => {
     if (!hasGeminiKey()) {
       res.status(503).json({ error: "Speech preview key is not configured on this server." });
       return;
     }
-    const { input } = req.body ?? {};
+    const { input, response_format } = req.body ?? {};
     if (typeof input !== "string" || !input.trim()) {
       res.status(400).json({ error: "'input' text is required." });
       return;
     }
     try {
       const wavBuffer = await synthesizeGeminiAudio({ text: input });
+      if (response_format === "mp3") {
+        const mp3Buffer = await convertAudioBuffer(wavBuffer, "mp3", ".wav");
+        res.setHeader("Content-Type", "audio/mpeg");
+        res.send(mp3Buffer);
+        return;
+      }
       res.setHeader("Content-Type", "audio/wav");
       res.send(wavBuffer);
     } catch (error) {

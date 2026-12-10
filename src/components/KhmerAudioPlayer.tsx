@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Download, Pause, Play, Square } from "lucide-react";
+import { Download, Loader2, Pause, Play, Square } from "lucide-react";
+import { downloadAudioAsFormat } from "../utils/ttsClient";
 
 interface KhmerAudioPlayerProps {
   src: string | null;
@@ -32,6 +33,7 @@ export const KhmerAudioPlayer: React.FC<KhmerAudioPlayerProps> = ({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [speed, setSpeed] = useState<number>(1);
+  const [downloadingFmt, setDownloadingFmt] = useState<"mp3" | "wav" | null>(null);
 
   useEffect(() => {
     const el = audioRef.current;
@@ -101,6 +103,18 @@ export const KhmerAudioPlayer: React.FC<KhmerAudioPlayerProps> = ({
     }
   };
 
+  const handleDownload = async (fmt: "mp3" | "wav") => {
+    if (!src || downloadingFmt) return;
+    setDownloadingFmt(fmt);
+    try {
+      await downloadAudioAsFormat(src, downloadName, fmt);
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : `Failed to download ${fmt.toUpperCase()}.`);
+    } finally {
+      setDownloadingFmt(null);
+    }
+  };
+
   if (!src) return null;
 
   return (
@@ -134,7 +148,7 @@ export const KhmerAudioPlayer: React.FC<KhmerAudioPlayerProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {[0.85, 1, 1.15].map((rate) => (
             <button
               key={rate}
@@ -149,14 +163,32 @@ export const KhmerAudioPlayer: React.FC<KhmerAudioPlayerProps> = ({
               {rate}x
             </button>
           ))}
-          <a
-            href={src}
-            download={downloadName}
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-white border border-slate-200 text-slate-700 rounded-md hover:bg-slate-100 whitespace-nowrap shrink-0"
+          <button
+            type="button"
+            disabled={downloadingFmt !== null}
+            onClick={() => handleDownload("mp3")}
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-white border border-slate-200 text-slate-700 rounded-md hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0"
           >
-            <Download className="w-3.5 h-3.5" />
+            {downloadingFmt === "mp3" ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            MP3
+          </button>
+          <button
+            type="button"
+            disabled={downloadingFmt !== null}
+            onClick={() => handleDownload("wav")}
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-white border border-slate-200 text-slate-700 rounded-md hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            {downloadingFmt === "wav" ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
             WAV
-          </a>
+          </button>
         </div>
       </div>
 

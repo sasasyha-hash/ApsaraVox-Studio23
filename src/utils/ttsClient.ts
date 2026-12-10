@@ -239,3 +239,60 @@ export async function transcribeKhmerAudio(params: {
     via: window.location.origin,
   };
 }
+
+export async function downloadAudioAsFormat(
+  src: string,
+  downloadName: string,
+  targetFormat: "mp3" | "wav"
+): Promise<void> {
+  const res = await fetch(src);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch audio stream (HTTP ${res.status})`);
+  }
+  const blob = await res.blob();
+  const base = downloadName.replace(/\.[^.]+$/, "") || "apsaravox_audio";
+  const finalName = `${base}.${targetFormat}`;
+
+  const mime = (blob.type || "").toLowerCase();
+  const srcLower = `${src} ${downloadName}`.toLowerCase();
+  const alreadyMp3 = mime.includes("mpeg") || mime.includes("mp3") || srcLower.includes(".mp3");
+  const alreadyWav = mime.includes("wav") || srcLower.includes(".wav");
+
+  let outBlob = blob;
+  if (
+    (targetFormat === "mp3" && !alreadyMp3) ||
+    (targetFormat === "wav" && !alreadyWav)
+  ) {
+    const audioBase64 = await blobToBase64(blob);
+    const sourceExt = alreadyMp3
+      ? ".mp3"
+      : alreadyWav
+      ? ".wav"
+      : mime.includes("webm")
+      ? ".webm"
+      : mime.includes("ogg")
+      ? ".ogg"
+      : mime.includes("mp4") || mime.includes("m4a")
+      ? ".m4a"
+      : ".bin";
+
+    const convRes = await fetch("/api/audio/convert", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ audioBase64, targetFormat, sourceExt }),
+    });
+    if (!convRes.ok) {
+      const err = await convRes.json().catch(() => ({ error: convRes.statusText }));
+      throw new Error(err.error || `Failed to convert audio to ${targetFormat.toUpperCase()}`);
+    }
+    outBlob = await convRes.blob();
+  }
+
+  const url = URL.createObjectURL(outBlob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = finalName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+

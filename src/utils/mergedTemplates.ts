@@ -158,7 +158,9 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -514,6 +516,26 @@ def resolve_voice_and_style(
     }
 
 
+def write_audio_output(out_path: Path, wav: np.ndarray, sr: int) -> None:
+    """Write synthesized audio as WAV or MP3 (via FFmpeg when extension is .mp3)."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if out_path.suffix.lower() != ".mp3":
+        sf.write(str(out_path), wav, sr)
+        return
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+        tmp_wav = Path(tmp.name)
+    try:
+        sf.write(str(tmp_wav), wav, sr)
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(tmp_wav), "-vn", "-c:a", "libmp3lame", "-b:a", "192k", str(out_path)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    finally:
+        tmp_wav.unlink(missing_ok=True)
+
+
 def run_batch(args: argparse.Namespace, manifest: dict[str, Any]) -> None:
     """Synthesize a batch JSON list of items in one model load (with skip/resume + merge)."""
     items = json.loads(Path(args.batch_json).read_text(encoding="utf-8"))
@@ -599,8 +621,7 @@ def run_batch(args: argparse.Namespace, manifest: dict[str, Any]) -> None:
     if args.merge_output and merged_segments:
         merged_wav = np.concatenate(merged_segments)
         merge_path = Path(args.merge_output)
-        merge_path.parent.mkdir(parents=True, exist_ok=True)
-        sf.write(str(merge_path), merged_wav, merged_sr)
+        write_audio_output(merge_path, merged_wav, merged_sr)
         print(f"Merged audio: {merge_path} ({merged_wav.shape[0] / merged_sr:.2f}s)")
 
 
@@ -671,7 +692,6 @@ def main() -> None:
         args.inference_timesteps,
     )
     out_path = Path(args.output)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
     wav, sr = synthesize_voxcpm_text(
         vox_model,
         text,
@@ -687,7 +707,7 @@ def main() -> None:
         normalize=not args.no_normalize,
         seed=args.seed,
     )
-    sf.write(str(out_path), wav, sr)
+    write_audio_output(out_path, wav, sr)
     print(f"Saved {out_path} ({wav.shape[0] / sr:.2f}s @ {sr} Hz) using '{resolved['voice_name']}'")
 
 
@@ -1392,6 +1412,7 @@ import base64
 import io
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1511,13 +1532,14 @@ class TtsRequest(BaseModel):
     inference_timesteps: int | None = None
     max_chars: int = 180
     sentence_pause_ms: int = 180
+    response_format: Literal["wav", "mp3"] = "wav"
 
 
 class OpenAISpeechRequest(BaseModel):
     model: str = "voxcpm2"
     input: str = Field(..., min_length=1, max_length=5000)
     voice: str = "Sophon"
-    response_format: str = "wav"
+    response_format: Literal["wav", "mp3"] = "wav"
     speed: float = 1.0
 
 
@@ -1667,11 +1689,31 @@ def openai_models() -> dict[str, Any]:
     }
 
 
+def _wav_bytes_to_mp3(wav_bytes: bytes) -> bytes:
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_in:
+        tmp_in.write(wav_bytes)
+        in_path = Path(tmp_in.name)
+    out_path = in_path.with_suffix(".mp3")
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(in_path), "-vn", "-c:a", "libmp3lame", "-b:a", "192k", str(out_path)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return out_path.read_bytes()
+    finally:
+        in_path.unlink(missing_ok=True)
+        out_path.unlink(missing_ok=True)
+
+
 @app.post("/tts")
 def synthesize_endpoint(req: TtsRequest) -> Response:
     if not req.text.strip():
         raise HTTPException(status_code=400, detail="Text must not be empty.")
     wav_bytes = render_wav_bytes(req)
+    if req.response_format == "mp3":
+        return Response(content=_wav_bytes_to_mp3(wav_bytes), media_type="audio/mpeg")
     return Response(content=wav_bytes, media_type="audio/wav")
 
 
@@ -1683,6 +1725,8 @@ def openai_compatible_speech(req: OpenAISpeechRequest) -> Response:
     wav_bytes = render_wav_bytes(
         TtsRequest(text=req.input, voice=req.voice, clone_mode="continuation", normalize=True, seed=42)
     )
+    if req.response_format == "mp3":
+        return Response(content=_wav_bytes_to_mp3(wav_bytes), media_type="audio/mpeg")
     return Response(content=wav_bytes, media_type="audio/wav")
 
 
@@ -1876,11 +1920,19 @@ class ApsaraVoxClient:
         text: str,
         voice: str = "Sophon",
         preset: str = "teacher",
+        response_format: str | None = None,
         output_path: str | Path | None = None,
     ) -> bytes:
-        """Generate 48 kHz WAV audio using auto-discovered TTS endpoint."""
+        """Generate 48 kHz WAV or MP3 audio using auto-discovered TTS endpoint."""
+        fmt = response_format or ("mp3" if output_path and str(output_path).lower().endswith(".mp3") else "wav")
         target = self.endpoints.get("tts") or self.endpoints.get("ttsPreview") or f"{self.base_url}/tts"
-        payload = json.dumps({"text": text, "voice": voice, "preset": preset}).encode("utf-8")
+        payload = json.dumps({
+            "text": text,
+            "voice": voice,
+            "preset": preset,
+            "format": fmt,
+            "response_format": fmt,
+        }).encode("utf-8")
         req = urllib.request.Request(
             target,
             data=payload,
@@ -1888,10 +1940,10 @@ class ApsaraVoxClient:
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=120) as resp:
-            wav_bytes = resp.read()
+            audio_bytes = resp.read()
         if output_path:
-            Path(output_path).write_bytes(wav_bytes)
-        return wav_bytes
+            Path(output_path).write_bytes(audio_bytes)
+        return audio_bytes
 
     def stt(
         self,
@@ -1994,12 +2046,12 @@ function createClient(baseUrl, manifest) {
     openaiBaseUrl: manifest.openaiBaseUrl || \`\${baseUrl}/v1\`,
     manifest,
 
-    async tts({ text, voice = "Sophon", preset = "teacher" }) {
+    async tts({ text, voice = "Sophon", preset = "teacher", format = "wav" }) {
       const target = endpoints.tts || endpoints.ttsPreview || \`\${baseUrl}/tts\`;
       const res = await fetch(target, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, voice, preset }),
+        body: JSON.stringify({ text, voice, preset, format, response_format: format }),
       });
       if (!res.ok) throw new Error(\`TTS failed (HTTP \${res.status})\`);
       return res.arrayBuffer();
