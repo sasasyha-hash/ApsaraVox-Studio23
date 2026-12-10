@@ -28,6 +28,7 @@ interface VoiceBridgeViewProps {
   localSamples: Record<string, string>;
   onAttachLocalSamples: (updates: Record<string, string>) => void;
   onAddSceneFromVoice: (voice: ApsaraVoice, preset: PresetKey, text: string) => void;
+  localServerUrl?: string;
 }
 
 export const VoiceBridgeView: React.FC<VoiceBridgeViewProps> = ({
@@ -37,6 +38,7 @@ export const VoiceBridgeView: React.FC<VoiceBridgeViewProps> = ({
   localSamples,
   onAttachLocalSamples,
   onAddSceneFromVoice,
+  localServerUrl,
 }) => {
   const [search, setSearch] = useState("");
   const [langFilter, setLangFilter] = useState<"all" | "Khmer" | "English">("all");
@@ -273,17 +275,26 @@ export const VoiceBridgeView: React.FC<VoiceBridgeViewProps> = ({
     setPreviewLoading(true);
     setAudioNotice(null);
     try {
-      const { url } = await synthesizeKhmerPreview({
+      const { url, source } = await synthesizeKhmerPreview({
         text: clean,
         voice: activeVoice,
         preset: activePreset,
+        localServerUrl,
       });
       if (previewAudioUrl && previewAudioUrl.startsWith("blob:")) {
         URL.revokeObjectURL(previewAudioUrl);
       }
       setPreviewAudioUrl(url);
-      setPreviewTitle(`Browser Preview (${activeVoice.gender}) · ${label}`);
-      setPreviewDownloadName(`preview_${activeVoice.name.toLowerCase()}.wav`);
+      setPreviewTitle(
+        source === "local-voxcpm2"
+          ? `${activeVoice.name} · Local VoxCPM2 Clone · ${label}`
+          : `Browser Preview (${activeVoice.gender}) · ${label}`
+      );
+      setPreviewDownloadName(
+        source === "local-voxcpm2"
+          ? `cloned_${activeVoice.name.toLowerCase()}.wav`
+          : `preview_${activeVoice.name.toLowerCase()}.wav`
+      );
     } catch (err) {
       setAudioNotice(
         err instanceof Error ? err.message : "Failed to synthesize Khmer preview."

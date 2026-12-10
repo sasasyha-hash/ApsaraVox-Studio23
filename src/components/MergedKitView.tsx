@@ -8,7 +8,11 @@ import {
 import { buildSrtFromScenes } from "../utils/khmerUtils";
 import {
   generateInstallVoxcpm2Ps1,
+  generateKhmerSttPy,
   generateLowVramGuideMd,
+  generateNodeSdkMjs,
+  generatePythonSdkPy,
+  generateTtsServerPy,
   generateUnifiedKhmerTtsPy,
   generateUnifiedManifestJson,
   generateUnifiedReadmeMd,
@@ -26,6 +30,10 @@ interface MergedKitViewProps {
 type ArtifactKey =
   | "install_voxcpm2.ps1"
   | "khmer_tts.py"
+  | "khmer_stt.py"
+  | "tts_server.py"
+  | "apsaravox_client.py"
+  | "apsaravox_client.mjs"
   | "video_pipeline.py"
   | "unified_voices.json"
   | "voices.csv"
@@ -67,8 +75,32 @@ export const MergedKitView: React.FC<MergedKitViewProps> = ({
       "khmer_tts.py": {
         path: "scripts/khmer_tts.py",
         summary:
-          "Local 48 kHz VoxCPM2 TTS, auto 23-voice cloning, batch --merge-output & --overwrite resume",
+          "Local 48 kHz VoxCPM2 TTS, Khmer Normalizer, --seed 42, auto 23-voice cloning, --merge-output & --overwrite",
         content: generateUnifiedKhmerTtsPy(),
+      },
+      "khmer_stt.py": {
+        path: "scripts/khmer_stt.py",
+        summary:
+          "3-Engine Khmer STT (Whisper Offline + Meta MMS Offline + Gemini) with --engine auto failover & SRT",
+        content: generateKhmerSttPy(),
+      },
+      "tts_server.py": {
+        path: "scripts/tts_server.py",
+        summary:
+          "Unified FastAPI Server (TTS + 3-Engine STT + OpenAI /v1/* + /.well-known/apsaravox.json + mDNS)",
+        content: generateTtsServerPy(),
+      },
+      "apsaravox_client.py": {
+        path: "sdk/apsaravox_client.py",
+        summary:
+          "Zero-dependency Python Auto-Discovery SDK (mDNS + localhost + .well-known) for external apps",
+        content: generatePythonSdkPy(),
+      },
+      "apsaravox_client.mjs": {
+        path: "sdk/apsaravox_client.mjs",
+        summary:
+          "Zero-dependency Node.js / Browser ES Module Auto-Discovery SDK for external web & bot apps",
+        content: generateNodeSdkMjs(),
       },
       "video_pipeline.py": {
         path: "scripts/video_pipeline.py",
@@ -157,7 +189,7 @@ export const MergedKitView: React.FC<MergedKitViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 text-xs font-semibold text-slate-500">
-            Merged Kit Artifacts (8 Code/Config + 23 voices/*)
+            Merged Kit Artifacts (12 Code/SDK/Config + 23 voices/*)
           </div>
           <div className="divide-y divide-slate-100">
             {(Object.keys(files) as ArtifactKey[]).map((key) => {

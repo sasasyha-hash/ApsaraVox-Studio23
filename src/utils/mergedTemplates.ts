@@ -130,11 +130,11 @@ if ($useCuda) {
 } else {
     uv pip install --python $pythonExe torch torchaudio
 }
-uv pip install --python $pythonExe voxcpm soundfile numpy "huggingface_hub[cli]"
+uv pip install --python $pythonExe voxcpm soundfile numpy scipy fastapi uvicorn python-multipart zeroconf faster-whisper transformers google-genai "huggingface_hub[cli]"
 
 # 5. Verify installation & optionally download model
 Write-Host "[5/5] Verifying installation..." -ForegroundColor Cyan
-& $pythonExe -c "import torch, soundfile; from voxcpm import VoxCPM; print('PyTorch:', torch.__version__, '| CUDA available:', torch.cuda.is_available())"
+& $pythonExe -c "import torch, soundfile, fastapi, zeroconf; from voxcpm import VoxCPM; print('PyTorch:', torch.__version__, '| CUDA available:', torch.cuda.is_available())"
 
 if ($DownloadModel) {
     Write-Host "Pre-downloading model weights for $ModelId..." -ForegroundColor Cyan
@@ -144,7 +144,9 @@ if ($DownloadModel) {
 Write-Host ""
 Write-Host "=== Installation Complete ===" -ForegroundColor Green
 Write-Host "Python executable: $pythonExe"
-Write-Host "To run Khmer TTS with Apsara voice cloning: & \`"$pythonExe\`" \`"$PSScriptRoot\\khmer_tts.py\`" --voice Sophon --text \`"សួស្តី!\`" --output test.wav"
+Write-Host "1) Run Khmer TTS:   & \`"$pythonExe\`" \`"$PSScriptRoot\\khmer_tts.py\`" --voice Sophon --text \`"សួស្តី!\`" --output test.wav"
+Write-Host "2) Run 3-Engine STT: & \`"$pythonExe\`" \`"$PSScriptRoot\\khmer_stt.py\`" --audio test.wav --engine auto"
+Write-Host "3) Start Unified Server (TTS + STT + mDNS Auto-Discovery): & \`"$pythonExe\`" \`"$PSScriptRoot\\tts_server.py\`" --host 0.0.0.0 --port 8765"
 `;
 }
 
@@ -189,6 +191,87 @@ def find_voice_entry(manifest: dict[str, Any], voice_name: str | None) -> dict[s
         if voice.get("name", "").lower() == target or str(voice.get("id", "")) == target:
             return voice
     return None
+
+
+KHMER_DIGITS = ["សូន្យ", "មួយ", "ពីរ", "បី", "បួន", "ប្រាំ", "ប្រាំមួយ", "ប្រាំពីរ", "ប្រាំបី", "ប្រាំបួន"]
+KHMER_TENS = {
+    1: "ដប់",
+    2: "ម្ភៃ",
+    3: "សាមសិប",
+    4: "សែសិប",
+    5: "ហាសិប",
+    6: "ហុកសិប",
+    7: "ចិតសិប",
+    8: "ប៉ែតសិប",
+    9: "កៅសិប",
+}
+KHMER_NUM_TRANS = str.maketrans("០១២៣៤៥៦៧៨៩", "0123456789")
+
+
+def integer_to_khmer_words(n: int) -> str:
+    """Convert a non-negative integer into spoken Khmer words."""
+    if n < 0:
+        return str(n)
+    if n == 0:
+        return KHMER_DIGITS[0]
+    if n < 10:
+        return KHMER_DIGITS[n]
+    if n < 100:
+        tens, ones = divmod(n, 10)
+        return KHMER_TENS[tens] if ones == 0 else f"{KHMER_TENS[tens]}{KHMER_DIGITS[ones]}"
+    if n < 1000:
+        hundreds, rem = divmod(n, 100)
+        prefix = f"{KHMER_DIGITS[hundreds]}រយ"
+        return prefix if rem == 0 else f"{prefix}{integer_to_khmer_words(rem)}"
+    if n < 10000:
+        thousands, rem = divmod(n, 1000)
+        prefix = f"{KHMER_DIGITS[thousands]}ពាន់"
+        return prefix if rem == 0 else f"{prefix}{integer_to_khmer_words(rem)}"
+    if n < 100000:
+        ten_thousands, rem = divmod(n, 10000)
+        prefix = f"{KHMER_DIGITS[ten_thousands]}ម៉ឺន"
+        return prefix if rem == 0 else f"{prefix}{integer_to_khmer_words(rem)}"
+    if n < 1000000:
+        hundred_thousands, rem = divmod(n, 100000)
+        prefix = f"{KHMER_DIGITS[hundred_thousands]}សែន"
+        return prefix if rem == 0 else f"{prefix}{integer_to_khmer_words(rem)}"
+    if n < 1000000000:
+        millions, rem = divmod(n, 1000000)
+        prefix = f"{integer_to_khmer_words(millions)}លាន"
+        return prefix if rem == 0 else f"{prefix}{integer_to_khmer_words(rem)}"
+    return str(n)
+
+
+def normalize_khmer_text(text: str) -> str:
+    """Normalize Khmer/Latin numbers, percentages, and tech units into spoken Khmer words."""
+    out = text.translate(KHMER_NUM_TRANS)
+
+    def _num_to_khmer(num_str: str) -> str:
+        if "." in num_str:
+            whole, dec = num_str.split(".", 1)
+            dec_words = "".join(KHMER_DIGITS[int(ch)] for ch in dec)
+            return f"{integer_to_khmer_words(int(whole))}ចុច{dec_words}"
+        return integer_to_khmer_words(int(num_str))
+
+    out = re.sub(r"(\\d+(?:\\.\\d+)?)\\s*%", lambda m: f"{_num_to_khmer(m.group(1))}ភាគរយ", out)
+    out = re.sub(r"(\\d+(?:\\.\\d+)?)\\s*kHz\\b", lambda m: f"{_num_to_khmer(m.group(1))}គីឡូហឺត", out, flags=re.IGNORECASE)
+    out = re.sub(r"(\\d+(?:\\.\\d+)?)\\s*Hz\\b", lambda m: f"{_num_to_khmer(m.group(1))}ហឺត", out, flags=re.IGNORECASE)
+    out = re.sub(r"(\\d+(?:\\.\\d+)?)\\s*GB\\b", lambda m: f"{_num_to_khmer(m.group(1))}ជីហ្គាបៃ", out, flags=re.IGNORECASE)
+    out = re.sub(r"(\\d+(?:\\.\\d+)?)\\s*fps\\b", lambda m: f"{_num_to_khmer(m.group(1))}ហ្វ្រេមក្នុងមួយវិនាទី", out, flags=re.IGNORECASE)
+    out = re.sub(r"\\b(\\d+)\\.(\\d+)\\b", lambda m: _num_to_khmer(f"{m.group(1)}.{m.group(2)}"), out)
+    out = re.sub(r"\\b\\d{1,9}\\b", lambda m: integer_to_khmer_words(int(m.group(0))), out)
+    return out
+
+
+def set_deterministic_seed(seed: int | None) -> None:
+    """Fix PyTorch/CUDA RNG seed when reproducible voice output is requested."""
+    if seed is None:
+        return
+    import torch
+
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 
 
 def split_khmer_sentences(text: str, max_chars: int = 180) -> list[str]:
@@ -322,9 +405,13 @@ def synthesize_voxcpm_text(
     max_chars: int = 180,
     sentence_pause_ms: int = 180,
     do_trim: bool = True,
+    normalize: bool = True,
+    seed: int | None = None,
 ) -> tuple[np.ndarray, int]:
+    set_deterministic_seed(seed)
     sample_rate = getattr(getattr(model, "tts_model", None), "sample_rate", 48000)
-    chunks = split_khmer_sentences(text, max_chars=max_chars)
+    prepared_text = normalize_khmer_text(text) if normalize else text
+    chunks = split_khmer_sentences(prepared_text, max_chars=max_chars)
     if not chunks:
         return np.zeros(int(sample_rate * 0.2), dtype=np.float32), sample_rate
 
@@ -483,6 +570,8 @@ def run_batch(args: argparse.Namespace, manifest: dict[str, Any]) -> None:
                 max_chars=args.max_chars,
                 sentence_pause_ms=args.sentence_pause_ms,
                 do_trim=not args.no_trim,
+                normalize=not args.no_normalize,
+                seed=args.seed,
             )
             sf.write(str(out_wav), wav, sr)
             dur = round(float(wav.shape[0]) / float(sr), 3)
@@ -547,6 +636,8 @@ def main() -> None:
     parser.add_argument("--overwrite", action="store_true", help="Re-synthesize existing batch WAVs")
     parser.add_argument("--max-chars", type=int, default=180)
     parser.add_argument("--sentence-pause-ms", type=int, default=180)
+    parser.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed (default: 42)")
+    parser.add_argument("--no-normalize", action="store_true", help="Skip Khmer digit/unit normalization")
     parser.add_argument("--no-trim", action="store_true")
     args = parser.parse_args()
 
@@ -593,6 +684,8 @@ def main() -> None:
         max_chars=args.max_chars,
         sentence_pause_ms=args.sentence_pause_ms,
         do_trim=not args.no_trim,
+        normalize=not args.no_normalize,
+        seed=args.seed,
     )
     sf.write(str(out_path), wav, sr)
     print(f"Saved {out_path} ({wav.shape[0] / sr:.2f}s @ {sr} Hz) using '{resolved['voice_name']}'")
@@ -983,6 +1076,955 @@ if __name__ == "__main__":
 `;
 }
 
+export function generateKhmerSttPy(): string {
+  return `"""Unified 3-Engine Khmer Speech-to-Text (Whisper Offline + Meta MMS Offline + Gemini Audio Transcription)."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import soundfile as sf
+
+DEFAULT_WHISPER_MODEL = os.environ.get("APSARA_WHISPER_MODEL", "Systran/faster-whisper-large-v3")
+DEFAULT_MMS_MODEL = os.environ.get("APSARA_MMS_MODEL", "facebook/mms-1b-all")
+DEFAULT_GEMINI_MODEL = os.environ.get("APSARA_GEMINI_STT_MODEL", "gemini-3.5-transcribe")
+
+_whisper_cache: dict[str, Any] = {}
+_mms_cache: dict[str, Any] = {}
+
+
+def detect_available_stt_engines() -> dict[str, bool]:
+    """Detect which of the 3 STT engines are ready in the current runtime."""
+    return {
+        "whisper": importlib.util.find_spec("faster_whisper") is not None,
+        "mms": importlib.util.find_spec("transformers") is not None and importlib.util.find_spec("torch") is not None,
+        "gemini": importlib.util.find_spec("google.genai") is not None and bool(os.environ.get("GEMINI_API_KEY")),
+    }
+
+
+def _format_srt_timestamp(seconds: float) -> str:
+    ms_total = max(0, int(round(seconds * 1000)))
+    h, rem = divmod(ms_total, 3_600_000)
+    m, rem = divmod(rem, 60_000)
+    s, ms = divmod(rem, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def _segments_to_srt(segments: list[dict[str, Any]]) -> str:
+    blocks = []
+    for idx, seg in enumerate(segments, start=1):
+        start = _format_srt_timestamp(float(seg.get("start", 0.0)))
+        end = _format_srt_timestamp(float(seg.get("end", 0.0)))
+        txt = str(seg.get("text", "")).strip()
+        if txt:
+            blocks.append(f"{idx}\\n{start} --> {end}\\n{txt}\\n")
+    return "\\n".join(blocks)
+
+
+def _load_audio_mono_16k(audio_path: Path) -> np.ndarray:
+    """Load wav/mp3/m4a/webm into mono float32 16 kHz array (with ffmpeg fallback)."""
+    try:
+        audio, sr = sf.read(str(audio_path), dtype="float32", always_2d=True)
+        mono = audio.mean(axis=1)
+    except Exception:
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            tmp_wav = Path(tmp.name)
+        try:
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", str(audio_path), "-ac", "1", "-ar", "16000", str(tmp_wav)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            audio, sr = sf.read(str(tmp_wav), dtype="float32", always_2d=True)
+            mono = audio.mean(axis=1)
+        finally:
+            tmp_wav.unlink(missing_ok=True)
+
+    if sr != 16000:
+        ratio = 16000.0 / float(sr)
+        target_len = max(1, int(round(mono.shape[0] * ratio)))
+        x_old = np.linspace(0.0, 1.0, num=mono.shape[0], endpoint=False)
+        x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
+        mono = np.interp(x_new, x_old, mono).astype(np.float32)
+
+    return mono.astype(np.float32)
+
+
+def transcribe_whisper(
+    audio_path: Path,
+    language: str = "km",
+    output_format: str = "text",
+    model_id: str | None = None,
+) -> dict[str, Any]:
+    """Offline Speech-to-Text using Faster-Whisper (MIT License, Commercial-OK)."""
+    from faster_whisper import WhisperModel
+    import torch
+
+    t0 = time.perf_counter()
+    selected = model_id or DEFAULT_WHISPER_MODEL
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    compute_type = "float16" if device == "cuda" else "int8"
+    cache_key = f"{selected}:{device}:{compute_type}"
+
+    if cache_key not in _whisper_cache:
+        _whisper_cache[cache_key] = WhisperModel(selected, device=device, compute_type=compute_type)
+    model = _whisper_cache[cache_key]
+
+    lang_arg = None if language in ("auto", "") else language
+    raw_segments, info = model.transcribe(str(audio_path), language=lang_arg, vad_filter=True)
+    segments = [{"start": s.start, "end": s.end, "text": s.text.strip()} for s in raw_segments if s.text.strip()]
+    joined = " ".join(s["text"] for s in segments).strip()
+    out_text = _segments_to_srt(segments) if output_format == "srt" else joined
+
+    return {
+        "text": out_text,
+        "engine": "whisper",
+        "model": selected,
+        "language": getattr(info, "language", language or "km"),
+        "segments": segments,
+        "latency_ms": int((time.perf_counter() - t0) * 1000),
+    }
+
+
+def transcribe_mms(
+    audio_path: Path,
+    language: str = "km",
+    output_format: str = "text",
+    model_id: str | None = None,
+) -> dict[str, Any]:
+    """Offline Speech-to-Text using Meta MMS (facebook/mms-1b-all, CC-BY-NC-4.0)."""
+    import torch
+    from transformers import AutoProcessor, Wav2Vec2ForCTC
+
+    t0 = time.perf_counter()
+    selected = model_id or DEFAULT_MMS_MODEL
+    mms_lang = "eng" if language == "en" else "khm"
+
+    if selected not in _mms_cache:
+        processor = AutoProcessor.from_pretrained(selected)
+        model = Wav2Vec2ForCTC.from_pretrained(selected)
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        model.to(device)
+        _mms_cache[selected] = (processor, model, device, None)
+
+    processor, model, device, loaded_lang = _mms_cache[selected]
+    if loaded_lang != mms_lang:
+        processor.tokenizer.set_target_lang(mms_lang)
+        model.load_adapter(mms_lang)
+        _mms_cache[selected] = (processor, model, device, mms_lang)
+
+    waveform = _load_audio_mono_16k(audio_path)
+    chunk_samples = 16000 * 25
+    texts: list[str] = []
+    segments: list[dict[str, Any]] = []
+
+    for start_idx in range(0, len(waveform), chunk_samples):
+        chunk = waveform[start_idx : start_idx + chunk_samples]
+        if chunk.size < 400:
+            continue
+        inputs = processor(chunk, sampling_rate=16000, return_tensors="pt")
+        inputs = {k: v.to(device) for k, v in inputs.items()}
+        with torch.no_grad():
+            logits = model(**inputs).logits
+        ids = torch.argmax(logits, dim=-1)[0]
+        decoded = processor.decode(ids).strip()
+        if decoded:
+            texts.append(decoded)
+            segments.append({
+                "start": start_idx / 16000.0,
+                "end": (start_idx + len(chunk)) / 16000.0,
+                "text": decoded,
+            })
+
+    joined = " ".join(texts).strip()
+    out_text = _segments_to_srt(segments) if output_format == "srt" else joined
+    return {
+        "text": out_text,
+        "engine": "mms",
+        "model": f"{selected}:{mms_lang}",
+        "language": language or "km",
+        "segments": segments,
+        "latency_ms": int((time.perf_counter() - t0) * 1000),
+    }
+
+
+def transcribe_gemini(
+    audio_path: Path,
+    language: str = "km",
+    output_format: str = "text",
+    model_id: str | None = None,
+) -> dict[str, Any]:
+    """Cloud Speech-to-Text using Gemini Audio Transcription (gemini-3.5-transcribe)."""
+    from google import genai
+    from google.genai import types
+
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY environment variable is not set for Gemini STT.")
+
+    t0 = time.perf_counter()
+    ext = audio_path.suffix.lower()
+    mime_map = {
+        ".wav": "audio/wav",
+        ".mp3": "audio/mpeg",
+        ".m4a": "audio/mp4",
+        ".ogg": "audio/ogg",
+        ".webm": "audio/webm",
+        ".flac": "audio/flac",
+    }
+    mime_type = mime_map.get(ext, "audio/wav")
+
+    lang_desc = (
+        "English"
+        if language == "en"
+        else "Khmer or English"
+        if language == "auto"
+        else "Khmer (ភាសាខ្មែរ, exact Khmer script and punctuation)"
+    )
+    prompt = (
+        f"Transcribe this audio accurately in {lang_desc}. Output valid SRT blocks only."
+        if output_format == "srt"
+        else f"Transcribe this audio verbatim in {lang_desc}. Return only the transcription text."
+    )
+
+    client = genai.Client(api_key=api_key)
+    audio_bytes = audio_path.read_bytes()
+    selected = model_id or DEFAULT_GEMINI_MODEL
+    last_err: Exception | None = None
+
+    for candidate_model in (selected, "gemini-4-hydrogen"):
+        try:
+            resp = client.models.generate_content(
+                model=candidate_model,
+                contents=[types.Part.from_bytes(data=audio_bytes, mime_type=mime_type), prompt],
+            )
+            txt = (resp.text or "").strip()
+            if txt:
+                return {
+                    "text": txt,
+                    "engine": "gemini",
+                    "model": candidate_model,
+                    "language": language or "km",
+                    "segments": [],
+                    "latency_ms": int((time.perf_counter() - t0) * 1000),
+                }
+        except Exception as exc:
+            last_err = exc
+
+    raise RuntimeError(f"Gemini STT failed: {last_err}")
+
+
+def transcribe_auto(
+    audio_path: Path,
+    engine: str = "auto",
+    language: str = "km",
+    output_format: str = "text",
+) -> dict[str, Any]:
+    """Run requested STT engine or auto-failover across Whisper -> Meta MMS -> Gemini."""
+    fn_map = {
+        "whisper": transcribe_whisper,
+        "mms": transcribe_mms,
+        "gemini": transcribe_gemini,
+    }
+    normalized = engine.strip().lower()
+    if normalized in fn_map:
+        return fn_map[normalized](audio_path, language=language, output_format=output_format)
+
+    order_env = os.environ.get("APSARA_STT_ORDER", "whisper,mms,gemini")
+    order = [x.strip().lower() for x in order_env.split(",") if x.strip().lower() in fn_map]
+    avail = detect_available_stt_engines()
+    ordered_candidates = [e for e in order if avail.get(e)] + [e for e in order if not avail.get(e)]
+
+    errors: list[str] = []
+    for candidate in ordered_candidates:
+        try:
+            return fn_map[candidate](audio_path, language=language, output_format=output_format)
+        except Exception as exc:
+            errors.append(f"{candidate}: {exc}")
+
+    raise RuntimeError("All STT engines failed -> " + " | ".join(errors))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="ApsaraVox 3-Engine Khmer STT (Whisper + Meta MMS + Gemini)")
+    parser.add_argument("--audio", required=True, help="Path to audio file (.wav, .mp3, .m4a, .webm)")
+    parser.add_argument("--engine", default="auto", choices=["auto", "whisper", "mms", "gemini"])
+    parser.add_argument("--language", default="km", choices=["km", "en", "auto"])
+    parser.add_argument("--format", default="text", choices=["text", "srt"])
+    parser.add_argument("--json", action="store_true", help="Print full JSON result")
+    args = parser.parse_args()
+
+    res = transcribe_auto(
+        audio_path=Path(args.audio),
+        engine=args.engine,
+        language=args.language,
+        output_format=args.format,
+    )
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(res["text"])
+
+
+if __name__ == "__main__":
+    main()
+`;
+}
+
+export function generateTtsServerPy(): string {
+  return `"""Unified ApsaraVox Local Server: VoxCPM2 48kHz TTS + 3-Engine STT (Whisper/MMS/Gemini) + OpenAI API + mDNS Auto-Discovery."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import io
+import os
+import socket
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any, Literal
+
+import soundfile as sf
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse, Response
+from pydantic import BaseModel, Field
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+ROOT_DIR = SCRIPT_DIR.parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from khmer_stt import detect_available_stt_engines, transcribe_auto  # noqa: E402
+from khmer_tts import (  # noqa: E402
+    DEFAULT_MODEL,
+    MANIFEST_PATH,
+    PRESETS_PATH,
+    load_unified_manifest,
+    load_voxcpm_model,
+    resolve_voice_and_style,
+    synthesize_voxcpm_text,
+)
+
+MODEL_ID = os.environ.get("APSARA_MODEL", DEFAULT_MODEL)
+DEVICE = os.environ.get("APSARA_DEVICE", "auto")
+REF_DIR = Path(os.environ.get("APSARA_VOICES_DIR", str(ROOT_DIR / "voices")))
+OPTIMIZE = os.environ.get("APSARA_NO_OPTIMIZE", "0") != "1" and DEVICE != "cpu"
+SERVER_PORT = int(os.environ.get("APSARA_PORT", "8765"))
+DISABLE_MDNS = os.environ.get("APSARA_NO_MDNS", "0") == "1"
+
+app = FastAPI(
+    title="ApsaraVox Unified Speech Server",
+    description="Zero-API-Key 48 kHz Khmer TTS, 23 Apsara Voice Cloning, 3-Engine STT (Whisper + Meta MMS + Gemini), & Auto-Discovery API",
+    version="2.0.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+_manifest: dict[str, Any] = load_unified_manifest(MANIFEST_PATH, PRESETS_PATH)
+_model_lock = threading.Lock()
+_vox_model: Any = None
+_zeroconf_handle: tuple[Any, Any] | None = None
+
+
+def get_model() -> Any:
+    global _vox_model
+    if _vox_model is None:
+        with _model_lock:
+            if _vox_model is None:
+                _vox_model = load_voxcpm_model(
+                    model_id=MODEL_ID,
+                    device=DEVICE,
+                    optimize=OPTIMIZE,
+                    fallback_cpu=True,
+                )
+    return _vox_model
+
+
+def _start_mdns_broadcast(port: int) -> None:
+    global _zeroconf_handle
+    if DISABLE_MDNS:
+        return
+    try:
+        from zeroconf import ServiceInfo, Zeroconf
+
+        ip_addr = socket.gethostbyname(socket.gethostname())
+        info = ServiceInfo(
+            "_apsaravox._tcp.local.",
+            f"ApsaraVox-{socket.gethostname()}._apsaravox._tcp.local.",
+            addresses=[socket.inet_aton(ip_addr)],
+            port=port,
+            properties={
+                b"version": b"2.0.0",
+                b"discover": b"/.well-known/apsaravox.json",
+                b"openai": b"/v1",
+                b"voices": str(len(_manifest.get("voices", []))).encode("utf-8"),
+            },
+        )
+        zc = Zeroconf()
+        zc.register_service(info)
+        _zeroconf_handle = (zc, info)
+    except Exception:
+        _zeroconf_handle = None
+
+
+def _stop_mdns_broadcast() -> None:
+    global _zeroconf_handle
+    if _zeroconf_handle is not None:
+        zc, info = _zeroconf_handle
+        try:
+            zc.unregister_service(info)
+            zc.close()
+        except Exception:
+            pass
+        _zeroconf_handle = None
+
+
+class TtsRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=5000)
+    voice: str = "Sophon"
+    preset: str | None = None
+    clone_mode: Literal["continuation", "zeroshot", "style_only"] = "continuation"
+    style: str | None = None
+    normalize: bool = True
+    seed: int | None = 42
+    cfg_value: float | None = None
+    inference_timesteps: int | None = None
+    max_chars: int = 180
+    sentence_pause_ms: int = 180
+
+
+class OpenAISpeechRequest(BaseModel):
+    model: str = "voxcpm2"
+    input: str = Field(..., min_length=1, max_length=5000)
+    voice: str = "Sophon"
+    response_format: str = "wav"
+    speed: float = 1.0
+
+
+class SttJsonRequest(BaseModel):
+    audio_base64: str = Field(..., min_length=8)
+    mime_type: str = "audio/wav"
+    engine: Literal["auto", "whisper", "mms", "gemini"] = "auto"
+    language: str = "km"
+    output_format: Literal["text", "srt"] = "text"
+
+
+def render_wav_bytes(req: TtsRequest) -> bytes:
+    resolved = resolve_voice_and_style(
+        {
+            "voice": req.voice,
+            "preset": req.preset,
+            "clone_mode": req.clone_mode,
+            **({"style": req.style} if req.style is not None else {}),
+        },
+        _manifest,
+        REF_DIR,
+        default_preset="teacher",
+        default_voice="Sophon",
+        cli_cfg_value=req.cfg_value,
+        cli_steps=req.inference_timesteps,
+    )
+
+    model = get_model()
+    with _model_lock:
+        wav, sr = synthesize_voxcpm_text(
+            model=model,
+            text=req.text,
+            style=resolved["style"],
+            reference_wav=resolved["reference_wav"],
+            prompt_wav=resolved["prompt_wav"],
+            prompt_text=resolved["prompt_text"],
+            cfg_value=resolved["cfg_value"],
+            inference_timesteps=resolved["inference_timesteps"],
+            max_chars=req.max_chars,
+            sentence_pause_ms=req.sentence_pause_ms,
+            do_trim=True,
+            normalize=req.normalize,
+            seed=req.seed,
+        )
+
+    buf = io.BytesIO()
+    sf.write(buf, wav, sr, format="WAV")
+    return buf.getvalue()
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    _start_mdns_broadcast(SERVER_PORT)
+    if os.environ.get("APSARA_LAZY_TTS", "0") != "1":
+        get_model()
+
+
+@app.on_event("shutdown")
+def _shutdown() -> None:
+    _stop_mdns_broadcast()
+
+
+def _build_discovery(request: Request) -> dict[str, Any]:
+    origin = str(request.base_url).rstrip("/")
+    stt_avail = detect_available_stt_engines()
+    return {
+        "service": "ApsaraVox Unified Local Server",
+        "protocolVersion": "1.0.0",
+        "mode": "local-zero-api-key",
+        "baseUrl": origin,
+        "openaiBaseUrl": f"{origin}/v1",
+        "mdnsServiceType": "_apsaravox._tcp.local.",
+        "mdnsActive": _zeroconf_handle is not None,
+        "capabilities": {
+            "tts": True,
+            "stt": True,
+            "voiceCloning": "voxcpm2-23-apsara",
+            "sampleRateHz": 48000,
+        },
+        "endpoints": {
+            "discover": f"{origin}/.well-known/apsaravox.json",
+            "health": f"{origin}/health",
+            "voices": f"{origin}/voices",
+            "tts": f"{origin}/tts",
+            "stt": f"{origin}/stt",
+            "openaiSpeech": f"{origin}/v1/audio/speech",
+            "openaiTranscriptions": f"{origin}/v1/audio/transcriptions",
+            "openaiModels": f"{origin}/v1/models",
+        },
+        "engines": {
+            "tts": [
+                {"id": "voxcpm2", "name": f"VoxCPM2 ({MODEL_ID})", "available": True, "local": True}
+            ],
+            "stt": [
+                {"id": "whisper", "name": "Faster-Whisper Offline", "available": stt_avail["whisper"], "local": True},
+                {"id": "mms", "name": "Meta MMS-1B-All Khmer Offline", "available": stt_avail["mms"], "local": True},
+                {"id": "gemini", "name": "Gemini Audio Transcription", "available": stt_avail["gemini"], "local": False},
+            ],
+        },
+    }
+
+
+@app.get("/.well-known/apsaravox.json")
+def well_known_discover(request: Request) -> dict[str, Any]:
+    return _build_discovery(request)
+
+
+@app.get("/discover")
+def discover(request: Request) -> dict[str, Any]:
+    return _build_discovery(request)
+
+
+@app.get("/health")
+def health() -> dict[str, Any]:
+    stt_avail = detect_available_stt_engines()
+    return {
+        "ok": True,
+        "model": MODEL_ID,
+        "device": DEVICE,
+        "sample_rate_hz": 48000,
+        "voices_count": len(_manifest.get("voices", [])),
+        "presets": list(_manifest.get("presets", {}).keys()),
+        "stt_engines": stt_avail,
+        "mdns_active": _zeroconf_handle is not None,
+    }
+
+
+@app.get("/voices")
+def list_voices() -> dict[str, Any]:
+    return {
+        "total": len(_manifest.get("voices", [])),
+        "presets": _manifest.get("presets", {}),
+        "voices": _manifest.get("voices", []),
+    }
+
+
+@app.get("/v1/models")
+def openai_models() -> dict[str, Any]:
+    return {
+        "object": "list",
+        "data": [
+            {"id": "voxcpm2", "object": "model", "owned_by": "apsaravox-local"},
+            {"id": "whisper-large-v3", "object": "model", "owned_by": "apsaravox-local"},
+            {"id": "mms-1b-all", "object": "model", "owned_by": "apsaravox-local"},
+            {"id": "gemini-3.5-transcribe", "object": "model", "owned_by": "apsaravox-cloud"},
+        ],
+    }
+
+
+@app.post("/tts")
+def synthesize_endpoint(req: TtsRequest) -> Response:
+    if not req.text.strip():
+        raise HTTPException(status_code=400, detail="Text must not be empty.")
+    wav_bytes = render_wav_bytes(req)
+    return Response(content=wav_bytes, media_type="audio/wav")
+
+
+@app.post("/v1/audio/speech")
+def openai_compatible_speech(req: OpenAISpeechRequest) -> Response:
+    """Drop-in OpenAI TTS-compatible endpoint for external apps (no API key needed)."""
+    if not req.input.strip():
+        raise HTTPException(status_code=400, detail="Input text must not be empty.")
+    wav_bytes = render_wav_bytes(
+        TtsRequest(text=req.input, voice=req.voice, clone_mode="continuation", normalize=True, seed=42)
+    )
+    return Response(content=wav_bytes, media_type="audio/wav")
+
+
+def _mime_to_suffix(mime: str, filename: str | None = None) -> str:
+    if filename and "." in filename:
+        return "." + filename.rsplit(".", 1)[-1].lower()
+    if "mpeg" in mime or "mp3" in mime:
+        return ".mp3"
+    if "mp4" in mime or "m4a" in mime:
+        return ".m4a"
+    if "webm" in mime:
+        return ".webm"
+    if "ogg" in mime:
+        return ".ogg"
+    return ".wav"
+
+
+@app.post("/stt")
+def stt_json_endpoint(req: SttJsonRequest) -> dict[str, Any]:
+    raw_bytes = base64.b64decode(req.audio_base64)
+    suffix = _mime_to_suffix(req.mime_type)
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        tmp.write(raw_bytes)
+        tmp_path = Path(tmp.name)
+    try:
+        return transcribe_auto(
+            tmp_path,
+            engine=req.engine,
+            language=req.language,
+            output_format=req.output_format,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+@app.post("/v1/audio/transcriptions")
+async def openai_compatible_transcription(
+    file: UploadFile = File(...),
+    model: str = Form("auto"),
+    language: str = Form("km"),
+    response_format: str = Form("json"),
+) -> Any:
+    """Drop-in OpenAI Whisper API endpoint routing across Whisper, Meta MMS, and Gemini."""
+    m_lower = model.lower()
+    if "mms" in m_lower:
+        engine = "mms"
+    elif "gemini" in m_lower:
+        engine = "gemini"
+    elif "whisper" in m_lower:
+        engine = "whisper"
+    else:
+        engine = "auto"
+
+    out_fmt = "srt" if response_format == "srt" else "text"
+    audio_bytes = await file.read()
+    suffix = _mime_to_suffix(file.content_type or "audio/wav", file.filename)
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        tmp.write(audio_bytes)
+        tmp_path = Path(tmp.name)
+    try:
+        res = transcribe_auto(tmp_path, engine=engine, language=language, output_format=out_fmt)
+        if response_format in ("text", "srt"):
+            return PlainTextResponse(res["text"])
+        return {
+            "text": res["text"],
+            "engine": res["engine"],
+            "model": res["model"],
+            "latency_ms": res["latency_ms"],
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    parser = argparse.ArgumentParser(description="ApsaraVox Unified Speech Server (TTS + 3-Engine STT + Auto-Discovery)")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--no-mdns", action="store_true", help="Disable LAN mDNS advertisement")
+    args = parser.parse_args()
+    SERVER_PORT = args.port
+    if args.no_mdns:
+        DISABLE_MDNS = True
+    uvicorn.run(app, host=args.host, port=args.port)
+`;
+}
+
+export function generatePythonSdkPy(): string {
+  return `"""Zero-Dependency Python Auto-Discovery Client SDK for External Apps (ApsaraVox TTS + 3-Engine STT)."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import socket
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+
+def _probe_manifest(base_url: str, timeout: float = 0.8) -> dict[str, Any] | None:
+    url = base_url.rstrip("/") + "/.well-known/apsaravox.json"
+    try:
+        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status == 200:
+                data = json.loads(resp.read().decode("utf-8"))
+                data["_resolvedBaseUrl"] = base_url.rstrip("/")
+                return data
+    except Exception:
+        return None
+    return None
+
+
+def _discover_mdns(timeout: float = 0.9) -> list[str]:
+    found: list[str] = []
+    try:
+        from zeroconf import ServiceBrowser, Zeroconf
+
+        class _Listener:
+            def add_service(self, zc: Zeroconf, svc_type: str, name: str) -> None:
+                info = zc.get_service_info(svc_type, name)
+                if info and info.addresses:
+                    ip = socket.inet_ntoa(info.addresses[0])
+                    found.append(f"http://{ip}:{info.port}")
+
+            def update_service(self, *_args: Any) -> None:
+                pass
+
+            def remove_service(self, *_args: Any) -> None:
+                pass
+
+        zc = Zeroconf()
+        ServiceBrowser(zc, "_apsaravox._tcp.local.", _Listener())
+        time.sleep(timeout)
+        zc.close()
+    except Exception:
+        pass
+    return found
+
+
+class ApsaraVoxClient:
+    """Auto-connecting client for ApsaraVox TTS (23 Voices) and STT (Whisper + Meta MMS + Gemini)."""
+
+    def __init__(self, base_url: str, manifest: dict[str, Any] | None = None) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.manifest = manifest or {}
+        self.endpoints = self.manifest.get("endpoints", {})
+
+    @classmethod
+    def connect(
+        cls,
+        candidates: list[str] | None = None,
+        fallback_url: str | None = None,
+        use_mdns: bool = True,
+    ) -> "ApsaraVoxClient":
+        """Automatically discover local LAN/localhost/cloud ApsaraVox server and connect."""
+        probe_list: list[str] = []
+        if os.environ.get("APSARAVOX_URL"):
+            probe_list.append(os.environ["APSARAVOX_URL"])
+        if candidates:
+            probe_list.extend(candidates)
+        probe_list.extend(["http://127.0.0.1:8765", "http://localhost:8765", "http://127.0.0.1:3000"])
+        if use_mdns:
+            probe_list.extend(_discover_mdns())
+        if fallback_url:
+            probe_list.append(fallback_url)
+
+        seen: set[str] = set()
+        for url in probe_list:
+            clean = url.strip().rstrip("/")
+            if not clean or clean in seen:
+                continue
+            seen.add(clean)
+            manifest = _probe_manifest(clean)
+            if manifest:
+                return cls(clean, manifest)
+
+        raise ConnectionError("No running ApsaraVox server found via env, localhost, mDNS, or fallback_url.")
+
+    def tts(
+        self,
+        text: str,
+        voice: str = "Sophon",
+        preset: str = "teacher",
+        output_path: str | Path | None = None,
+    ) -> bytes:
+        """Generate 48 kHz WAV audio using auto-discovered TTS endpoint."""
+        target = self.endpoints.get("tts") or self.endpoints.get("ttsPreview") or f"{self.base_url}/tts"
+        payload = json.dumps({"text": text, "voice": voice, "preset": preset}).encode("utf-8")
+        req = urllib.request.Request(
+            target,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            wav_bytes = resp.read()
+        if output_path:
+            Path(output_path).write_bytes(wav_bytes)
+        return wav_bytes
+
+    def stt(
+        self,
+        audio_path: str | Path,
+        engine: str = "auto",
+        language: str = "km",
+        output_format: str = "text",
+    ) -> dict[str, Any]:
+        """Transcribe Khmer/English audio via auto-selected Whisper, Meta MMS, or Gemini."""
+        p = Path(audio_path)
+        b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+        ext = p.suffix.lower().lstrip(".") or "wav"
+        mime = "audio/mpeg" if ext == "mp3" else f"audio/{ext}"
+
+        if self.endpoints.get("stt"):
+            target = self.endpoints["stt"]
+            body = {
+                "audio_base64": b64,
+                "mime_type": mime,
+                "engine": engine,
+                "language": language,
+                "output_format": output_format,
+            }
+        else:
+            target = self.endpoints.get("sttTranscribe") or f"{self.base_url}/api/stt/transcribe"
+            body = {
+                "audioBase64": b64,
+                "mimeType": mime,
+                "engine": engine,
+                "language": language,
+                "outputFormat": output_format,
+            }
+
+        req = urllib.request.Request(
+            target,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+
+def connect_apsaravox(**kwargs: Any) -> ApsaraVoxClient:
+    return ApsaraVoxClient.connect(**kwargs)
+`;
+}
+
+export function generateNodeSdkMjs(): string {
+  return `/**
+ * Zero-Dependency Node.js / Browser Auto-Discovery SDK for ApsaraVox (TTS + Whisper/MMS/Gemini STT).
+ * Works in Node 18+ or any browser app without installing extra packages.
+ */
+
+export async function probeApsaraVox(baseUrl, timeoutMs = 900) {
+  const clean = baseUrl.replace(/\\/+$/, "");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(\`\${clean}/.well-known/apsaravox.json\`, {
+      signal: controller.signal,
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return null;
+    const manifest = await res.json();
+    return { baseUrl: clean, manifest };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function connectApsaraVox(options = {}) {
+  const candidates = [
+    ...(options.candidates || []),
+    "http://127.0.0.1:8765",
+    "http://localhost:8765",
+    "http://127.0.0.1:3000",
+    ...(options.fallbackUrl ? [options.fallbackUrl] : []),
+  ];
+
+  const seen = new Set();
+  for (const url of candidates) {
+    const clean = String(url || "").trim().replace(/\\/+$/, "");
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    const hit = await probeApsaraVox(clean, options.timeoutMs || 900);
+    if (hit) {
+      return createClient(hit.baseUrl, hit.manifest);
+    }
+  }
+  throw new Error("Could not auto-discover any running ApsaraVox server.");
+}
+
+function createClient(baseUrl, manifest) {
+  const endpoints = manifest.endpoints || {};
+  return {
+    baseUrl,
+    openaiBaseUrl: manifest.openaiBaseUrl || \`\${baseUrl}/v1\`,
+    manifest,
+
+    async tts({ text, voice = "Sophon", preset = "teacher" }) {
+      const target = endpoints.tts || endpoints.ttsPreview || \`\${baseUrl}/tts\`;
+      const res = await fetch(target, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, voice, preset }),
+      });
+      if (!res.ok) throw new Error(\`TTS failed (HTTP \${res.status})\`);
+      return res.arrayBuffer();
+    },
+
+    async stt({ audioBase64, mimeType = "audio/wav", engine = "auto", language = "km", outputFormat = "text" }) {
+      const isLocal = Boolean(endpoints.stt);
+      const target = isLocal ? endpoints.stt : (endpoints.sttTranscribe || \`\${baseUrl}/api/stt/transcribe\`);
+      const payload = isLocal
+        ? { audio_base64: audioBase64, mime_type: mimeType, engine, language, output_format: outputFormat }
+        : { audioBase64, mimeType, engine, language, outputFormat };
+
+      const res = await fetch(target, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error(\`STT failed (HTTP \${res.status})\`);
+      return res.json();
+    },
+  };
+}
+`;
+}
+
 export function generateLowVramGuideMd(): string {
   return `# Low-VRAM (4 GB GPU) & CPU Optimization Guide (Zero API Cost)
 
@@ -1021,35 +2063,27 @@ Using GGUF \`Q8_0\` (~1.6 GB BaseLM) + \`F16\` Acoustic weights fits comfortably
 }
 
 export function generateUnifiedReadmeMd(): string {
-  return `# ApsaraVox Zero-API Khmer TTS & Video Kit (VoxCPM2 + 23 Apsara Voices)
+  return `# ApsaraVox Unified Speech & Video Kit (VoxCPM2 + 23 Apsara Voices + 3-Engine STT + Auto-Discovery)
 
-កញ្ចប់បញ្ចូលគ្នាដោយ **មិនប្រើ API Key (0 API Cost ១០០%)** រវាង **chomroeun123/voxcpm2-khmer-tts-** (48 kHz Local TTS, Windows PowerShell Installer, FFmpeg Video + BGM + Burned SRT Pipeline) និង **បញ្ជីសំឡេង Apsara ទាំង ២៣** (\`Maly\`, \`Arun\`, \`Bora\`, \`Sophon\`, \`Sota\`...) ដែលមានឯកសារសំឡេងដើមភ្ជាប់មកជាមួយស្រាប់ក្នុង \`voices/\`។
+កញ្ចប់បញ្ចូលគ្នាទាំង **TTS (VoxCPM2 48 kHz + 23 Apsara Voice Cloning)** និង **STT ទាំង ៣ ម៉ាស៊ីន (Whisper Offline + Meta MMS Offline + Gemini Audio Transcription)** ព្រមទាំងប្រព័ន្ធ **Auto-Discovery** ដើម្បីឱ្យកម្មវិធីខាងក្រៅ (Python, Node.js, Web, Bot, OpenAI SDK) ស្គាល់ និងភ្ជាប់ដោយស្វ័យប្រវត្តិ។
 
 ## ១. រចនាសម្ព័ន្ធឯកសារបញ្ចូលគ្នា
-- \`voices/\` — **ឯកសារសំឡេងដើម Apsara ទាំង ២៣ (\`.mp3\` / \`.wav\`)** ភ្ជាប់មកស្រាប់សម្រាប់ Auto Voice Cloning
-- \`scripts/install_voxcpm2.ps1\` — Script ដំឡើង \`uv\`, Python \`3.11\`, PyTorch CUDA/CPU និង VoxCPM2 ដោយស្វ័យប្រវត្តិ (ពី \`voxcpm2-khmer-tts-\`)
-- \`scripts/khmer_tts.py\` — បម្លែងអក្សរខ្មែរទៅជា WAV 48 kHz, **Auto Voice Cloning** ជាមួយ \`voices/\` + \`refText\`, ព្រមទាំង \`--merge-output\` និង \`--overwrite\`
-- \`scripts/video_pipeline.py\` — ផ្គុំរូបភាព/វីដេអូ + សំឡេង + BGM \`amix\` + Subtitle \`.srt\` (រួមទាំង \`--burn-subtitles\` និង \`--skip-tts\`)
-- \`resources/unified_voices.json\` & \`resources/voice_presets.json\` — សំឡេងទាំង ២៣ + Preset ទាំង ៤ (\`news_anchor\`, \`storyteller\`, \`short_reel\`, \`teacher\`)
-- \`resources/voices.csv\` — តារាង Excel / Google Sheets (UTF-8 BOM)
-- \`examples/storyboard.json\` និង \`examples/subtitles.srt\` — គម្រោងវីដេអូ និង Subtitle សម្រាប់ CapCut / Premiere Pro / DaVinci Resolve
-- \`references/low_vram_gguf_guide.md\` — ការណែនាំសម្រាប់ GPU 4 GB (GGUF Q8_0) ឬ CPU
+- \`voices/\` — **ឯកសារសំឡេងដើម Apsara ទាំង ២៣ (\`.mp3\` / \`.wav\`)**
+- \`scripts/install_voxcpm2.ps1\` — ដំឡើង \`uv\`, Python \`3.11\`, PyTorch, VoxCPM2, \`faster-whisper\`, \`transformers\` (Meta MMS), \`google-genai\`, \`fastapi\`, \`zeroconf\`
+- \`scripts/khmer_tts.py\` — Text → 48 kHz WAV + Khmer Normalizer + \`--seed 42\` + Auto Voice Cloning
+- \`scripts/khmer_stt.py\` — Audio → Text / SRT ដោយភ្ជាប់ **Whisper + Meta MMS + Gemini** ជាមួយ Auto-Failover (\`--engine auto\`)
+- \`scripts/tts_server.py\` — **Unified FastAPI Server** បើកទាំង TTS, 3-Engine STT, **OpenAI API (\`/v1/audio/speech\`, \`/v1/audio/transcriptions\`, \`/v1/models\`)**, \`/.well-known/apsaravox.json\`, និង **LAN mDNS (\`_apsaravox._tcp.local.\`)**
+- \`sdk/apsaravox_client.py\` & \`sdk/apsaravox_client.mjs\` — កូដ SDK ស្វែងរក Server ស្វ័យប្រវត្តិសម្រាប់កម្មវិធីផ្សេងៗ
+- \`scripts/video_pipeline.py\` — ផ្គុំវីដេអូ + សំឡេង + BGM \`amix\` + Subtitle \`.srt\`
 
-## ២. របៀបដំឡើង និងប្រើប្រាស់ (ឥតគិតថ្លៃ API ១០០%)
-### A. ដំឡើងបរិស្ថានស្វ័យប្រវត្តិ (Windows PowerShell)
-\`\`\`powershell
-powershell -ExecutionPolicy Bypass -File .\\scripts\\install_voxcpm2.ps1 -DownloadModel
-\`\`\`
-
-### B. បង្កើតសំឡេងពីសំឡេងគំរូ Apsara ទាំង ២៣ (Voice Cloning ភ្លាមៗ)
-\`\`\`bash
-python scripts/khmer_tts.py --voice Sophon --text "សួស្តីអ្នកទាំងអស់គ្នា!" --output sophon_out.wav
-\`\`\`
-
-### C. ផលិតវីដេអូ + BGM + Subtitle ស្វ័យប្រវត្តិ
-\`\`\`bash
-python scripts/video_pipeline.py --storyboard examples/storyboard.json --output-dir build_video --device auto
-\`\`\`
+## ២. របៀបឱ្យកម្មវិធីផ្សេងៗស្គាល់ និងភ្ជាប់ដោយស្វ័យប្រវត្តិ
+1. បើក Unified Server៖
+   \`\`\`bash
+   python scripts/tts_server.py --host 0.0.0.0 --port 8765
+   \`\`\`
+2. កម្មវិធីណាដែលស្គាល់ **OpenAI SDK / Open WebUI / LangChain / n8n** គ្រាន់តែកំណត់៖
+   \`OPENAI_BASE_URL=http://127.0.0.1:8765/v1\` (គ្មាន API Key ក៏ប្រើបាន)។
+3. កម្មវិធី Python ឬ JavaScript ផ្ទាល់ខ្លួន អាចប្រើ \`connect_apsaravox()\` (ក្នុង \`sdk/apsaravox_client.py\`) ឬ \`connectApsaraVox()\` (ក្នុង \`sdk/apsaravox_client.mjs\`) ដើម្បីស្វែងរកតាម **mDNS + localhost + \`/.well-known/apsaravox.json\`** ដោយស្វ័យប្រវត្តិ។
 `;
 }
 
@@ -1061,7 +2095,11 @@ export async function buildMergedZipBlob(
   zip.file("README.md", generateUnifiedReadmeMd());
   zip.file("scripts/install_voxcpm2.ps1", generateInstallVoxcpm2Ps1());
   zip.file("scripts/khmer_tts.py", generateUnifiedKhmerTtsPy());
+  zip.file("scripts/khmer_stt.py", generateKhmerSttPy());
+  zip.file("scripts/tts_server.py", generateTtsServerPy());
   zip.file("scripts/video_pipeline.py", generateUnifiedVideoPipelinePy());
+  zip.file("sdk/apsaravox_client.py", generatePythonSdkPy());
+  zip.file("sdk/apsaravox_client.mjs", generateNodeSdkMjs());
   zip.file("resources/unified_voices.json", generateUnifiedManifestJson(voices));
   zip.file("resources/voices.csv", generateUnifiedVoicesCsv(voices));
   zip.file("resources/voice_presets.json", JSON.stringify(VOICE_PRESETS, null, 2));

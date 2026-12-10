@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
+  AudioLines,
   FileText,
   Film,
   FolderArchive,
@@ -16,12 +17,14 @@ import {
 } from "./data/unifiedCatalog";
 import { VoiceBridgeView } from "./components/VoiceBridgeView";
 import { KhmerListeningView } from "./components/KhmerListeningView";
+import { SpeechToTextView } from "./components/SpeechToTextView";
 import { ScriptWorkbenchView } from "./components/ScriptWorkbenchView";
 import { StoryboardBuilderView } from "./components/StoryboardBuilderView";
 import { MergedKitView } from "./components/MergedKitView";
 import { buildMergedZipBlob } from "./utils/mergedTemplates";
+import { discoverApsaraEndpoints, type DiscoveryState } from "./utils/ttsClient";
 
-type StudioSection = "voices" | "listen" | "script" | "storyboard" | "kit";
+type StudioSection = "voices" | "listen" | "stt" | "script" | "storyboard" | "kit";
 
 const NAV_ITEMS: {
   id: StudioSection;
@@ -40,6 +43,12 @@ const NAV_ITEMS: {
     label: "ស្តាប់ភាសាខ្មែរ",
     sublabel: "Khmer Listening Test",
     icon: Volume2,
+  },
+  {
+    id: "stt",
+    label: "សំឡេង → អត្ថបទ",
+    sublabel: "Whisper · MMS · Gemini",
+    icon: AudioLines,
   },
   {
     id: "script",
@@ -68,6 +77,27 @@ export default function App() {
   const [localSamples, setLocalSamples] = useState<Record<string, string>>({});
   const [project, setProject] = useState<StoryboardProject>(DEFAULT_STORYBOARD);
   const [zipLoading, setZipLoading] = useState(false);
+  const [customLocalUrl, setCustomLocalUrl] = useState("http://127.0.0.1:8765");
+  const [discovering, setDiscovering] = useState(false);
+  const [discovery, setDiscovery] = useState<DiscoveryState>({
+    localServer: null,
+    webServer: null,
+  });
+  const [sttToTtsText, setSttToTtsText] = useState<string | undefined>(undefined);
+
+  const refreshDiscovery = useCallback(async () => {
+    setDiscovering(true);
+    try {
+      const state = await discoverApsaraEndpoints(customLocalUrl);
+      setDiscovery(state);
+    } finally {
+      setDiscovering(false);
+    }
+  }, [customLocalUrl]);
+
+  useEffect(() => {
+    void refreshDiscovery();
+  }, [refreshDiscovery]);
 
   useEffect(() => {
     fetch("/api/catalog")
@@ -257,10 +287,32 @@ export default function App() {
               localSamples={localSamples}
               onAttachLocalSamples={handleAttachLocalSamples}
               onAddSceneFromVoice={handleAddSceneFromVoice}
+              localServerUrl={discovery.localServer?.baseUrl}
             />
           )}
 
-          {section === "listen" && <KhmerListeningView voices={voices} />}
+          {section === "listen" && (
+            <KhmerListeningView
+              voices={voices}
+              localServerUrl={discovery.localServer?.baseUrl}
+              prefilledText={sttToTtsText}
+            />
+          )}
+
+          {section === "stt" && (
+            <SpeechToTextView
+              voices={voices}
+              discovery={discovery}
+              customLocalUrl={customLocalUrl}
+              onChangeCustomLocalUrl={setCustomLocalUrl}
+              onRefreshDiscovery={refreshDiscovery}
+              discovering={discovering}
+              onSendTextToTts={(txt) => {
+                setSttToTtsText(txt);
+                setSection("listen");
+              }}
+            />
+          )}
 
           {section === "script" && (
             <ScriptWorkbenchView

@@ -11,6 +11,8 @@ import { KhmerAudioPlayer } from "./KhmerAudioPlayer";
 
 interface KhmerListeningViewProps {
   voices: ApsaraVoice[];
+  localServerUrl?: string;
+  prefilledText?: string;
 }
 
 interface ListenClip {
@@ -53,9 +55,15 @@ const TEST_PHRASES = [
 
 export const KhmerListeningView: React.FC<KhmerListeningViewProps> = ({
   voices,
+  localServerUrl,
+  prefilledText,
 }) => {
-  const [text, setText] = useState(TEST_PHRASES[0].text);
+  const [text, setText] = useState(prefilledText || TEST_PHRASES[0].text);
   const [selectedVoiceName, setSelectedVoiceName] = useState("Sophon");
+
+  React.useEffect(() => {
+    if (prefilledText) setText(prefilledText);
+  }, [prefilledText]);
   const [selectedPreset, setSelectedPreset] = useState<PresetKey>("storyteller");
   const [autoNormalize, setAutoNormalize] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -97,20 +105,27 @@ export const KhmerListeningView: React.FC<KhmerListeningViewProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const { url } = await synthesizeKhmerPreview({
+      const { url, source } = await synthesizeKhmerPreview({
         text: clean,
         voice: selectedVoice,
         preset: selectedPreset,
+        localServerUrl,
       });
       const id = `clip_${Date.now()}`;
       const genderLabel = selectedVoice?.gender === "male" ? "Male" : "Female";
       const newClip: ListenClip = {
         id,
-        voiceName: `Browser Preview (${genderLabel})`,
+        voiceName:
+          source === "local-voxcpm2"
+            ? `${selectedVoice?.name ?? "Apsara"} (VoxCPM2 Clone)`
+            : `Browser Preview (${genderLabel})`,
         presetLabel: VOICE_PRESETS[selectedPreset].label,
         text: clean,
         url,
-        downloadName: `preview_${(selectedVoice?.name ?? "khmer").toLowerCase()}.wav`,
+        downloadName:
+          source === "local-voxcpm2"
+            ? `cloned_${(selectedVoice?.name ?? "khmer").toLowerCase()}.wav`
+            : `preview_${(selectedVoice?.name ?? "khmer").toLowerCase()}.wav`,
         createdAt: new Date().toLocaleTimeString([], {
           hour: "2-digit",
           minute: "2-digit",

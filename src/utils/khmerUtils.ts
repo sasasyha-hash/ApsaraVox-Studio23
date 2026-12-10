@@ -77,33 +77,29 @@ export function integerToKhmerWords(n: number): string {
 export function normalizeKhmerText(input: string): string {
   let out = input.replace(/[០-៩]/g, (ch) => KHMER_NUM_MAP[ch] ?? ch);
 
-  // Convert percentage numbers like 100% or 12.5%
-  out = out.replace(/(\d+(?:\.\d+)?)\s*%/g, (_m, numStr: string) => {
+  const numToKhmer = (numStr: string): string => {
     if (numStr.includes(".")) {
       const [whole, dec] = numStr.split(".");
       const decWords = dec
         .split("")
         .map((d) => KHMER_DIGITS[Number(d)] ?? d)
         .join("");
-      return `${integerToKhmerWords(Number(whole))}ចុច${decWords}ភាគរយ`;
+      return `${integerToKhmerWords(Number(whole))}ចុច${decWords}`;
     }
-    return `${integerToKhmerWords(Number(numStr))}ភាគរយ`;
-  });
+    return integerToKhmerWords(Number(numStr));
+  };
 
-  // Convert common audio/compute units
-  out = out.replace(/(\d+)\s*kHz\b/gi, (_m, n: string) => `${integerToKhmerWords(Number(n))}គីឡូហឺត`);
-  out = out.replace(/(\d+)\s*Hz\b/gi, (_m, n: string) => `${integerToKhmerWords(Number(n))}ហឺត`);
-  out = out.replace(/(\d+)\s*GB\b/gi, (_m, n: string) => `${integerToKhmerWords(Number(n))}ជីហ្គាបៃ`);
-  out = out.replace(/(\d+)\s*fps\b/gi, (_m, n: string) => `${integerToKhmerWords(Number(n))}ហ្វ្រេមក្នុងមួយវិនាទី`);
+  // Convert percentage numbers like 100% or 12.5%
+  out = out.replace(/(\d+(?:\.\d+)?)\s*%/g, (_m, numStr: string) => `${numToKhmer(numStr)}ភាគរយ`);
 
-  // Convert decimal numbers like 3.11 or 4.5
-  out = out.replace(/\b(\d+)\.(\d+)\b/g, (_m, whole: string, dec: string) => {
-    const decWords = dec
-      .split("")
-      .map((d) => KHMER_DIGITS[Number(d)] ?? d)
-      .join("");
-    return `${integerToKhmerWords(Number(whole))}ចុច${decWords}`;
-  });
+  // Convert common audio/compute units (supporting integers and decimals)
+  out = out.replace(/(\d+(?:\.\d+)?)\s*kHz\b/gi, (_m, n: string) => `${numToKhmer(n)}គីឡូហឺត`);
+  out = out.replace(/(\d+(?:\.\d+)?)\s*Hz\b/gi, (_m, n: string) => `${numToKhmer(n)}ហឺត`);
+  out = out.replace(/(\d+(?:\.\d+)?)\s*GB\b/gi, (_m, n: string) => `${numToKhmer(n)}ជីហ្គាបៃ`);
+  out = out.replace(/(\d+(?:\.\d+)?)\s*fps\b/gi, (_m, n: string) => `${numToKhmer(n)}ហ្វ្រេមក្នុងមួយវិនាទី`);
+
+  // Convert standalone decimal numbers like 3.11 or 4.5
+  out = out.replace(/\b(\d+)\.(\d+)\b/g, (_m, whole: string, dec: string) => numToKhmer(`${whole}.${dec}`));
 
   // Convert standalone integers (up to 9 digits)
   out = out.replace(/\b\d{1,9}\b/g, (numStr) => integerToKhmerWords(Number(numStr)));
