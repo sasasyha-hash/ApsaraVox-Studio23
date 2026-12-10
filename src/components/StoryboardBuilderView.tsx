@@ -77,20 +77,22 @@ export const StoryboardBuilderView: React.FC<StoryboardBuilderViewProps> = ({
 
   const pipelineCli = useMemo(() => {
     const cpuFlags = project.device === "cpu" ? " --no-optimize" : "";
+    const burnFlag = project.burn_subtitles ? " --burn-subtitles" : "";
     return [
-      `# Run full local Khmer Video + SRT Pipeline (0 API Cost)`,
+      `# Run full local Khmer Video + BGM + SRT Pipeline (0 API Cost)`,
       `python scripts/video_pipeline.py \\`,
       `  --storyboard examples/storyboard.json \\`,
       `  --model "${project.model}" \\`,
-      `  --device ${project.device}${cpuFlags} \\`,
+      `  --device ${project.device}${cpuFlags}${burnFlag} \\`,
       `  --output-dir build_video`,
       ``,
-      `# Preview FFmpeg commands without rendering`,
+      `# Re-render video/BGM/SRT reusing existing WAVs (--skip-tts)`,
       `python scripts/video_pipeline.py \\`,
       `  --storyboard examples/storyboard.json \\`,
-      `  --dry-run`,
+      `  --skip-tts${burnFlag} \\`,
+      `  --output-dir build_video`,
     ].join("\n");
-  }, [project.device, project.model]);
+  }, [project.device, project.model, project.burn_subtitles]);
 
   const updateScene = (index: number, patch: Partial<StoryboardScene>) => {
     const nextScenes = project.scenes.map((s, idx) =>
@@ -280,26 +282,37 @@ export const StoryboardBuilderView: React.FC<StoryboardBuilderViewProps> = ({
 
           <div>
             <label className="block text-xs font-medium text-slate-600 mb-1">
-              BGM Volume
+              BGM Track &amp; Volume
             </label>
-            <div className="flex items-center gap-2 pt-1.5">
+            <div className="space-y-1.5">
               <input
-                type="range"
-                min={0}
-                max={0.5}
-                step={0.02}
-                value={project.bgm_volume}
+                type="text"
+                value={project.bgm_path}
                 onChange={(e) =>
-                  onChangeProject({
-                    ...project,
-                    bgm_volume: Number(e.target.value),
-                  })
+                  onChangeProject({ ...project, bgm_path: e.target.value })
                 }
-                className="flex-1 accent-blue-700"
+                placeholder="assets/bgm.mp3 (optional)"
+                className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-md"
               />
-              <span className="text-xs font-mono text-slate-600 tabular-nums w-10 text-right">
-                {Math.round(project.bgm_volume * 100)}%
-              </span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="range"
+                  min={0}
+                  max={0.5}
+                  step={0.02}
+                  value={project.bgm_volume}
+                  onChange={(e) =>
+                    onChangeProject({
+                      ...project,
+                      bgm_volume: Number(e.target.value),
+                    })
+                  }
+                  className="flex-1 accent-blue-700"
+                />
+                <span className="text-xs font-mono text-slate-600 tabular-nums w-10 text-right">
+                  {Math.round(project.bgm_volume * 100)}%
+                </span>
+              </div>
             </div>
           </div>
         </div>

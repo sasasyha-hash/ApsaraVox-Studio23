@@ -7,6 +7,7 @@ import {
 } from "../data/unifiedCatalog";
 import { buildSrtFromScenes } from "../utils/khmerUtils";
 import {
+  generateInstallVoxcpm2Ps1,
   generateLowVramGuideMd,
   generateUnifiedKhmerTtsPy,
   generateUnifiedManifestJson,
@@ -23,6 +24,7 @@ interface MergedKitViewProps {
 }
 
 type ArtifactKey =
+  | "install_voxcpm2.ps1"
   | "khmer_tts.py"
   | "video_pipeline.py"
   | "unified_voices.json"
@@ -56,16 +58,22 @@ export const MergedKitView: React.FC<MergedKitViewProps> = ({
       ),
     };
     return {
+      "install_voxcpm2.ps1": {
+        path: "scripts/install_voxcpm2.ps1",
+        summary:
+          "Windows PowerShell automated installer (uv + Python 3.11 + PyTorch CUDA/CPU + VoxCPM2)",
+        content: generateInstallVoxcpm2Ps1(),
+      },
       "khmer_tts.py": {
         path: "scripts/khmer_tts.py",
         summary:
-          "Local 48 kHz VoxCPM2 TTS & auto voice cloning using 23 Apsara profiles + refText (0 API key)",
+          "Local 48 kHz VoxCPM2 TTS, auto 23-voice cloning, batch --merge-output & --overwrite resume",
         content: generateUnifiedKhmerTtsPy(),
       },
       "video_pipeline.py": {
         path: "scripts/video_pipeline.py",
         summary:
-          "Automated FFmpeg video assembly, Ken Burns zoompan, SRT sync, and BGM muxer",
+          "FFmpeg video assembly, Ken Burns zoompan, SRT sync, BGM amix, --burn-subtitles & --skip-tts",
         content: generateUnifiedVideoPipelinePy(),
       },
       "unified_voices.json": {
@@ -149,7 +157,7 @@ export const MergedKitView: React.FC<MergedKitViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 text-xs font-semibold text-slate-500">
-            Merged Kit Artifacts (7 Code/Config + 23 voices/*)
+            Merged Kit Artifacts (8 Code/Config + 23 voices/*)
           </div>
           <div className="divide-y divide-slate-100">
             {(Object.keys(files) as ArtifactKey[]).map((key) => {
